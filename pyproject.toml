@@ -11,7 +11,9 @@ dependencies = [
     "torch==2.8.0",
     "torchvision==0.23.0",
     "ultralytics==8.3.203",
-    "opencv-python-headless==4.11.0.86",
+    # 4.13.0.90 headless wheels can require libxcb.so.1 on Linux. Keep Vercel
+    # on the last known-good headless release and exclude Ultralytics' GUI wheel below.
+    "opencv-python-headless==4.12.0.88",
     "matplotlib==3.10.8",
 ]
 
@@ -26,5 +28,6 @@ torchvision = { index = "pytorch-cpu" }
 
 [tool.uv]
 override-dependencies = [
+    # Ultralytics declares opencv-python, which needs desktop libraries absent on Vercel.
     "opencv-python ; sys_platform == 'never'",
 ]

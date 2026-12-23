@@ -25,6 +25,8 @@ git push -u origin main
 4. Click **Deploy**.
 5. Open your `https://<your-project>.vercel.app` link.
 
+The Vercel dependency manifest pins `opencv-python-headless==4.12.0.88` and excludes Ultralytics' GUI-enabled `opencv-python` dependency. Keep that pairing when updating dependencies: the 4.13.0.90 headless wheel can fail to import in Linux serverless environments that lack `libxcb.so.1`.
+
 ## Important limits on Vercel
 
 - **Upload size:** up to **4 MB** per image/clip (Vercel's hard edge limit is 4.5 MB). Use compressed short clips or still images for demos.
