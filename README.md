@@ -187,3 +187,4 @@ A public Vercel page without a reachable backend can display the UI but cannot r
 ## Research reproducibility
 
 The fire-alert evaluation harness is in [`eval/README.md`](eval/README.md). Its manifest starts empty by design. Add clips only when you have permission to use them; record labels, source, onset times, and whether the clips overlap model training material. Run the evaluation on the same fire weights and documented settings. Report actual measured results and dataset limitations; do not treat a demonstration clip or the model's training plots as an independent accuracy evaluation.
+# SCENESCOPE.AI
