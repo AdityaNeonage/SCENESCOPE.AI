@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "calibration_date": "2026-12-13",
+  "manifest_sha256": "1bdce28b8ffac992985068a9d17d1be15be6f1858792d6f8918d9c12ffc7d53a",
+  "calibration_status": "measure_only",
+  "class_counts": {
+    "lookalike_nonfire": 0,
+    "printed_photo": 0,
+    "public_real_fire": 0,
+    "real_flame": 0,
+    "screen_replay": 0,
+    "static_picture": 0
+  },
+  "warnings": [
+    "Fewer than 10 calibration clips for class lookalike_nonfire: 0.",
+    "Fewer than 10 calibration clips for class printed_photo: 0.",
+    "Fewer than 10 calibration clips for class public_real_fire: 0.",
+    "Fewer than 10 calibration clips for class real_flame: 0.",
+    "Fewer than 10 calibration clips for class screen_replay: 0.",
+    "Fewer than 10 calibration clips for class static_picture: 0.",
+    "No real calibration clips were available; filtering remains measure-only."
+  ],
+  "reason": "No rows have split=calibration.",
+  "demotion_thresholds": null,
+  "positive_thresholds": null,
+  "quality_gates": null
+}
