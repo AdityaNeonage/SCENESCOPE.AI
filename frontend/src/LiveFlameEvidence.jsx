@@ -29,7 +29,7 @@ export default function LiveFlameEvidence({ liveness, mode = "measure_only", api
     <div className="live-flame-heading"><h4>Live-flame evidence</h4>{mode === "measure_only" && <span>Measurement only, not used for alerts</span>}</div>
     <p>{sentenceFor(liveness)}</p>
     <div className="live-flame-visuals">{VISUALS.map(([key, caption]) => <figure key={key}>
-      {urls[key] ? <img src={`${api}${urls[key]}`} alt={caption} loading="lazy" /> : <div className="live-flame-placeholder">Not available</div>}
+      {urls[key] ? <img src={urls[key].startsWith("data:") ? urls[key] : `${api}${urls[key]}`} alt={caption} loading="lazy" /> : <div className="live-flame-placeholder">Not available</div>}
       <figcaption>{caption}</figcaption>
     </figure>)}</div>
     {analyst && <>

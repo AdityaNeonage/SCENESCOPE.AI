@@ -15,8 +15,27 @@ import ReviewDesk from "./ReviewDesk.jsx";
 import LiveFlameEvidence from "./LiveFlameEvidence.jsx";
 import { AIAssistControls, AIOpinionPanel } from "./AIReview.jsx";
 
-const API = (import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http://127.0.0.1:8010" : "")).replace(/\/$/, "");
+const API = (import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? "http://127.0.0.1:8010" : (typeof window !== "undefined" ? window.location.origin : ""))).replace(/\/$/, "");
 const DEFAULT_LIMITS = { max_upload_mb: 50, max_duration_s: 90 };
+
+function downloadText(content, filename, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function openHtml(content) {
+  const blob = new Blob([content], { type: "text/html;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  window.open(url, "_blank", "noopener,noreferrer");
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
 const DEFAULT_MODELS = ["fire"];
 const ZONE_LABEL_CHIPS = ["Shop counter", "Kitchen area", "Entrance", "Parking area", "Custom area"];
 const FALLBACK_MODULES = [
@@ -324,13 +343,20 @@ function App() {
     }
     const response = await fetch(`${API}/api/jobs/${id}/result`);
     if (!response.ok) throw new Error(await errorMessage(response, "Could not load analysis results."));
-    const payload = await response.json(); setResult(payload); setAiOpinion(payload.ai_second_opinion || null); setShowAdvanced(false);
+    const payload = await response.json();
+    applyCompletedResult(payload);
+  };
+
+  const applyCompletedResult = (payload) => {
+    setResult(payload); setAiOpinion(payload.ai_second_opinion || null); setShowAdvanced(false);
     setConf(Number(payload.settings?.conf ?? conf));
     lastRealert.current = `${payload.settings.conf}|${payload.settings.persistence_s}|${payload.settings.gap_s}|${JSON.stringify(payload.settings.ignore_zones)}`;
     setCustom(payload.settings?.live_flame_check === "on"
       ? (payload.configurations.persistence_zones_live_flame || payload.configurations.persistence_plus_zones)
       : payload.configurations.persistence_plus_zones);
     setSelectedConfig("custom");
+    if (payload.job_id) setJobId(payload.job_id);
+    setJobStatus({ status: "done", progress: 1, stage: "Complete", ai_progress: { status: payload.ai_second_opinion?.status || "off", completed: (payload.ai_second_opinion?.moments || []).length, total: (payload.ai_second_opinion?.moments || []).length } });
   };
 
   const runSample = async (sample) => {
@@ -352,8 +378,9 @@ function App() {
       form.append("ai_assist", String(aiAssistEnabled));
       const response = await fetch(`${API}/api/samples/${encodeURIComponent(sample.id)}/analyze`, { method: "POST", body: form });
       if (!response.ok) throw new Error(await errorMessage(response, "Sample analysis could not start."));
-      const payload = await response.json(); setJobId(payload.job_id); setJobStatus({ status: "queued", progress: 0 });
-      await pollJob(payload.job_id);
+      const payload = await response.json();
+      if (payload.sync_complete) { applyCompletedResult(payload); }
+      else { setJobId(payload.job_id); setJobStatus({ status: "queued", progress: 0 }); await pollJob(payload.job_id); }
     } catch (reason) { setError(reason.message || "Sample analysis failed."); setAiOpinion(null); }
     finally { setBusy(false); }
   };
@@ -368,8 +395,9 @@ function App() {
       const form = new FormData(); form.append("file", file); form.append("conf", String(conf)); form.append("persistence_s", String(persistence)); form.append("gap_s", String(gap)); form.append("ignore_zones", JSON.stringify(zones.map(({ x1, y1, x2, y2, label }) => ({ x1, y1, x2, y2, label })))); form.append("models", JSON.stringify(selectedModels)); form.append("live_flame_check", selectedModels.includes("fire") ? liveFlameCheck : "off"); form.append("low_light_weapon_assist", String(selectedModels.includes("weapon") && lowLightWeaponAssist)); form.append("ai_assist", String(aiAssistEnabled));
       const response = await fetch(`${API}/api/analyze`, { method: "POST", body: form });
       if (!response.ok) throw new Error(await errorMessage(response, "Upload failed."));
-      const payload = await response.json(); setJobId(payload.job_id); setJobStatus({ status: "queued", progress: 0 });
-      await pollJob(payload.job_id);
+      const payload = await response.json();
+      if (payload.sync_complete) { applyCompletedResult(payload); }
+      else { setJobId(payload.job_id); setJobStatus({ status: "queued", progress: 0 }); await pollJob(payload.job_id); }
     } catch (reason) { setError(reason.message || "Analysis failed."); setAiOpinion(null); }
     finally { setBusy(false); }
   };
@@ -379,9 +407,20 @@ function App() {
     const key = `${conf}|${persistence}|${gap}|${JSON.stringify(zones.map(({ x1, y1, x2, y2, label }) => ({ x1, y1, x2, y2, label })))}`;
     if (key === lastRealert.current) return undefined;
     const timer = setTimeout(async () => {
-      const form = new FormData(); form.append("conf", String(conf)); form.append("persistence_s", String(persistence)); form.append("gap_s", String(gap)); form.append("ignore_zones", JSON.stringify(zones.map(({ x1, y1, x2, y2, label }) => ({ x1, y1, x2, y2, label }))));
+      const normalizedZones = zones.map(({ x1, y1, x2, y2, label }) => ({ x1, y1, x2, y2, label }));
       try {
-        const response = await fetch(`${API}/api/jobs/${jobId}/realert`, { method: "POST", body: form });
+        let response;
+        if (result.sync_complete) {
+          const { evidence_data_urls, events_csv, report_html, summary_txt, ...compactResult } = result;
+          response = await fetch(`${API}/api/realert`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ result: compactResult, evidence_data_urls: evidence_data_urls || {}, conf, persistence_s: persistence, gap_s: gap, ignore_zones: normalizedZones }),
+          });
+        } else {
+          const form = new FormData(); form.append("conf", String(conf)); form.append("persistence_s", String(persistence)); form.append("gap_s", String(gap)); form.append("ignore_zones", JSON.stringify(normalizedZones));
+          response = await fetch(`${API}/api/jobs/${jobId}/realert`, { method: "POST", body: form });
+        }
         if (!response.ok) throw new Error(await errorMessage(response, "Could not update alert filters."));
         setCustom(await response.json()); lastRealert.current = key; setSelectedConfig("custom");
       } catch (reason) { setError(reason.message || "Could not update alert filters."); }
@@ -435,7 +474,7 @@ function App() {
     onSwitchAnalyst={() => setViewMode("analyst")} evaluation={evaluation} evaluationError={evaluationError}
     liveFlameCheck={liveFlameCheck} setLiveFlameCheck={setLiveFlameCheck}
     aiServerStatus={health?.ai_second_opinion} aiAssistEnabled={aiAssistEnabled} aiConsentOpen={aiConsentOpen}
-    aiOpinion={aiOpinion} aiProgress={jobStatus?.ai_progress} onToggleAIAssist={toggleAIAssist}
+    aiOpinion={aiOpinion} aiProgress={jobStatus?.ai_progress} customResult={custom} onToggleAIAssist={toggleAIAssist}
     onAcceptAIConsent={acceptAIConsent} onDeclineAIConsent={() => setAiConsentOpen(false)}
     onRunSample={runSample}
   />;
@@ -507,7 +546,7 @@ function App() {
     </section>
 
     {result && <section className="results-section">
-      <div className="results-header"><div><div className="eyebrow">ANALYSIS COMPLETE</div><h2>{selectedModule?.label || "Visual review"}</h2><p>{result.media_type === "image" ? `Image · ${result.video.width}×${result.video.height}` : `Video · ${result.video.duration_s.toFixed(1)} seconds · ${result.inference_timing.sample_count} sampled frames`}</p></div><div className="downloads"><a href={`${API}/api/jobs/${jobId}/events.csv`}>Download CSV ↓</a><a href={`${API}/api/jobs/${jobId}/report.html`} target="_blank" rel="noreferrer">Open report ↗</a></div></div>
+      <div className="results-header"><div><div className="eyebrow">ANALYSIS COMPLETE</div><h2>{selectedModule?.label || "Visual review"}</h2><p>{result.media_type === "image" ? `Image · ${result.video.width}×${result.video.height}` : `Video · ${result.video.duration_s.toFixed(1)} seconds · ${result.inference_timing.sample_count} sampled frames`}</p></div><div className="downloads">{result.sync_complete ? <><a href="#csv" onClick={(e) => { e.preventDefault(); downloadText(custom?.events_csv || result.events_csv || "", `scenescope-${jobId}.csv`, "text/csv;charset=utf-8"); }}>Download CSV ↓</a><a href="#report" onClick={(e) => { e.preventDefault(); openHtml(custom?.report_html || result.report_html || ""); }}>Open report ↗</a></> : <><a href={`${API}/api/jobs/${jobId}/events.csv`}>Download CSV ↓</a><a href={`${API}/api/jobs/${jobId}/report.html`} target="_blank" rel="noreferrer">Open report ↗</a></>}</div></div>
 
       <div className="insight-stats"><div><span>POSSIBLE MATCHES</span><strong>{visibleDetectionCount}</strong></div><div><span>FRAMES WITH MATCHES</span><strong>{visibleFrameCount}</strong></div><div><span>FRAMES CHECKED</span><strong>{result.inference_timing.sample_count}</strong></div></div>
 
@@ -545,7 +584,7 @@ function App() {
         <div className="chart-heading"><div><h3>Check the marked evidence</h3><p>Only selected-model boxes above the review threshold are drawn.</p></div><span className="event-count">{evidenceFrames.length} frames</span></div>
         {evidenceFrames.length ? <div className="evidence-grid">{evidenceFrames.map((item) => {
           const filename = `frame_${String(item.sample_index).padStart(6, "0")}.jpg`;
-          const url = `${API}/api/jobs/${jobId}/evidence/${filename}`;
+          const url = result.evidence_data_urls?.[filename] || `${API}/api/jobs/${jobId}/evidence/${filename}`;
           return <figure key={item.sample_index}><a href={url} target="_blank" rel="noreferrer"><img src={url} alt={`Annotated model detections at ${Number(item.t).toFixed(2)} seconds`} loading="lazy" /></a><figcaption>{Number(item.t).toFixed(2)}s · model score {Number(item.conf).toFixed(2)}</figcaption></figure>;
         })}</div> : <div className="chart-empty">No sampled frames met the selected confidence threshold, so there are no annotated detection boxes to show.</div>}
       </div>

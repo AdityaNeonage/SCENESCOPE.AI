@@ -20,9 +20,9 @@ from typing import Any
 import cv2
 import fastapi
 import pydantic
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
 from app.config import settings
 from app.alert_engine import sanitize_zone_label
@@ -31,6 +31,7 @@ from app.inference import SUPPORTED_EXTENSIONS, SUPPORTED_IMAGE_EXTENSIONS, SUPP
 from app.liveness import load_calibration
 from app.model import MODEL_CATALOG, ModelCatalog, model_confidence_thresholds
 from app.review_summary import build_review_summary
+from app.sync_bundle import hydrate_sync_result
 
 
 LOGGER = logging.getLogger("scenescope")
@@ -239,11 +240,13 @@ def create_app(
     data_dir: Path | None = None,
     vision_describer: Any | None = None,
     ai_config: Any = settings,
+    sync_analysis: bool | None = None,
 ) -> FastAPI:
     root_dir = Path(data_dir or settings.data_dir)
     root_dir.mkdir(parents=True, exist_ok=True)
     jobs_dir = root_dir / "jobs"
     jobs_dir.mkdir(parents=True, exist_ok=True)
+    sync_mode = bool(settings.sync_analysis if sync_analysis is None else sync_analysis)
     app_detector = detector
     stop_janitor = threading.Event()
     janitor: threading.Thread | None = None
@@ -275,10 +278,11 @@ def create_app(
             app_detector = ModelCatalog()
         application.state.detector = app_detector
         clean_expired()
-        janitor = threading.Thread(target=janitor_loop, name="firewatch-ttl-cleaner", daemon=True)
-        janitor.start()
+        if not sync_mode:
+            janitor = threading.Thread(target=janitor_loop, name="firewatch-ttl-cleaner", daemon=True)
+            janitor.start()
         available = app_detector.available_models() if hasattr(app_detector, "available_models") else [{"key": "fire", "available": True}]
-        LOGGER.info("SceneScope available analysis modules: %s", [item["key"] for item in available if item["available"]])
+        LOGGER.info("SceneScope available analysis modules (sync=%s): %s", sync_mode, [item["key"] for item in available if item["available"]])
         try:
             yield
         finally:
@@ -428,6 +432,59 @@ def create_app(
 
         app.state.pool.submit(work)
 
+    def run_analysis_sync(
+        job_id: str,
+        job_dir: Path,
+        input_path: Path,
+        is_image: bool,
+        run_settings: dict[str, Any],
+        source_sample: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        try:
+            if is_image:
+                output = analyze_image(input_path, job_dir, app.state.detector, run_settings)
+            else:
+                output = analyze_video(input_path, job_dir, app.state.detector, run_settings, lambda _v, _s="": None)
+            output["job_id"] = job_id
+            if source_sample:
+                output["source_sample"] = source_sample
+            write_events_csv(job_dir / "events.csv", output["configurations"])
+            write_report(job_dir / "report.html", output)
+            if run_settings.get("ai_assist"):
+                active_ai_config = getattr(app.state, "ai_config", settings)
+                try:
+                    output["ai_second_opinion"] = run_ai_second_opinion(
+                        output,
+                        input_path,
+                        job_dir,
+                        user_enabled=True,
+                        provider=getattr(app.state, "vision_describer", None),
+                        config=active_ai_config,
+                    )
+                except Exception as exc:
+                    LOGGER.warning("Optional AI review failed (%s)", type(exc).__name__)
+                    output["ai_second_opinion"] = {
+                        "status": "unavailable",
+                        "model_id": ai_backend_status(active_ai_config).get("model_id", ""),
+                        "moments": [],
+                        "headline": "",
+                        "error": "The optional image review could not be completed.",
+                    }
+            else:
+                output["ai_second_opinion"] = {
+                    "status": "off", "model_id": "", "moments": [], "headline": "", "error": "",
+                }
+            return hydrate_sync_result(output, job_dir, job_id)
+        except VideoRejected as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            LOGGER.exception("SceneScope synchronous analysis failed")
+            raise HTTPException(500, f"Media analysis failed: {exc}") from exc
+        finally:
+            shutil.rmtree(job_dir, ignore_errors=True)
+
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def backend_landing(request: Request):
         host = request.url.hostname or ""
@@ -452,6 +509,7 @@ def create_app(
         calibration = load_calibration(CALIBRATION_PATH, PROJECT_DIR / "eval" / "manifest.csv")
         return {
             "status": "ready",
+            "sync_analysis": sync_mode,
             **active_detector.health(),
             "ai_second_opinion": ai_backend_status(getattr(app.state, "ai_config", settings)),
             "live_flame_check": {
@@ -539,6 +597,8 @@ def create_app(
 
         model_thresholds = model_confidence_thresholds(selected_models, conf)
         run_settings = {"conf": conf, "requested_conf": conf, "model_thresholds": model_thresholds, "low_light_weapon_assist": bool(low_light_weapon_assist and "weapon" in selected_models), "ai_assist": bool(ai_assist), "persistence_s": 0.0 if is_image else persistence_s, "gap_s": gap_s, "ignore_zones": zones, "sample_fps": settings.sample_fps, "raw_conf_floor": settings.raw_conf_floor, "selected_models": selected_models, "live_flame_check": mode, "filename": Path(file.filename or "uploaded media").name}
+        if sync_mode:
+            return JSONResponse(status_code=200, content=run_analysis_sync(job_id, job_dir, input_path, is_image, run_settings))
         enqueue_analysis(job_id, job_dir, input_path, is_image, run_settings)
         return {"job_id": job_id}
 
@@ -582,6 +642,8 @@ def create_app(
             "live_flame_check": mode,
             "filename": f"{metadata['title']}.mp4",
         }
+        if sync_mode:
+            return JSONResponse(status_code=200, content=run_analysis_sync(job_id, job_dir, input_path, is_image, run_settings, metadata))
         enqueue_analysis(job_id, job_dir, input_path, is_image, run_settings, metadata)
         return {"job_id": job_id}
 
@@ -638,6 +700,56 @@ def create_app(
                 evidence_files=result.get("evidence_files", []),
             )
         return PlainTextResponse(summary["share_text"], headers={"Content-Disposition": f'attachment; filename="scenescope-{job_id}-summary.txt"'})
+
+    @app.post("/api/realert")
+    def realert_stateless(payload: dict[str, Any] = Body(...)):
+        """Stateless filter recomputation for serverless deployments without persistent job storage."""
+        try:
+            conf = float(payload["conf"])
+            persistence_s = float(payload["persistence_s"])
+            gap_s = float(payload.get("gap_s", 1.0))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(422, "conf, persistence_s, and gap_s must be numbers.") from exc
+        if not 0 <= conf <= 1 or persistence_s < 0 or gap_s < 0:
+            raise HTTPException(422, "Confidence must be 0–1 and persistence/gap must be non-negative.")
+        zones = _valid_zones(json.dumps(payload.get("ignore_zones", [])))
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            raise HTTPException(422, "result object is required.")
+        custom = reconfigure_result(result, conf, persistence_s, gap_s, zones)
+        merged = dict(result)
+        merged["configurations"] = dict(result.get("configurations") or {})
+        merged["configurations"]["custom"] = custom
+        merged["current_settings"] = {
+            "conf": conf,
+            "model_thresholds": custom.get("model_thresholds", {}),
+            "persistence_s": persistence_s,
+            "gap_s": gap_s,
+            "ignore_zones": zones,
+        }
+        merged["review_summary"] = custom["review_summary"]
+        merged["detections"] = custom["detections"]
+        job_id = str(result.get("job_id") or uuid.uuid4().hex)
+        scratch_dir = jobs_dir / f"realert-{uuid.uuid4().hex}"
+        try:
+            scratch_dir.mkdir(parents=True, exist_ok=True)
+            write_events_csv(scratch_dir / "events.csv", merged["configurations"])
+            write_report(scratch_dir / "report.html", merged)
+            events_csv = (scratch_dir / "events.csv").read_text(encoding="utf-8")
+            report_html = (scratch_dir / "report.html").read_text(encoding="utf-8")
+        finally:
+            shutil.rmtree(scratch_dir, ignore_errors=True)
+        for name, data_url in (payload.get("evidence_data_urls") or {}).items():
+            if isinstance(name, str) and isinstance(data_url, str) and data_url.startswith("data:"):
+                report_html = report_html.replace(f"/api/jobs/{scratch_dir.name}/evidence/{name}", data_url)
+                report_html = report_html.replace(f"/api/jobs/{job_id}/evidence/{name}", data_url)
+                for moment in (custom.get("review_summary") or {}).get("moments") or []:
+                    if str(moment.get("evidence_url") or "").endswith(f"/evidence/{name}"):
+                        moment["evidence_url"] = data_url
+        custom["events_csv"] = events_csv
+        custom["report_html"] = report_html
+        custom["summary_txt"] = str((custom.get("review_summary") or {}).get("share_text") or "")
+        return custom
 
     @app.post("/api/jobs/{job_id}/realert")
     def realert(job_id: str, conf: float = Form(...), persistence_s: float = Form(...), gap_s: float = Form(1.0), ignore_zones: str = Form("[]")):

@@ -57,7 +57,7 @@ export function AIOpinionPanel({ api = "", opinion, progress, analyst = false })
     invalid_output: "Invalid response",
     filtered: "Filtered",
   }[opinion.status] || opinion.status.replaceAll("_", " "));
-  const imageUrl = (path) => api + path;
+  const imageUrl = (path) => !path || path.startsWith("data:") ? path : api + path;
 
   return <section className={"panel ai-opinion-panel " + (analyst ? "analyst" : "simple")} aria-label="AI appearance note">
     <div className="ai-opinion-heading">

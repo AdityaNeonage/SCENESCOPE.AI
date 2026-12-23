@@ -14,6 +14,12 @@ def _csv_env(name: str, default: str) -> tuple[str, ...]:
     return tuple(part.strip() for part in os.getenv(name, default).split(",") if part.strip())
 
 
+_IS_VERCEL = os.getenv("VERCEL", "").strip().lower() in {"1", "true", "yes", "on"}
+_DEFAULT_DATA_DIR = Path("/tmp/scenescope-data") if _IS_VERCEL else (FIREWATCH_DIR / "data")
+_DEFAULT_MAX_UPLOAD_MB = "4" if _IS_VERCEL else "50"
+_DEFAULT_SYNC = "true" if _IS_VERCEL else "false"
+
+
 @dataclass(frozen=True)
 class Settings:
     model_dir: Path = Path(os.getenv("MODEL_DIR", str(REPO_DIR / "models"))).expanduser()
@@ -23,13 +29,14 @@ class Settings:
     model_sha256: str = os.getenv("MODEL_SHA256", "")
     fire_class_names: tuple[str, ...] = _csv_env("FIRE_CLASS_NAMES", "")
     allowed_origins: tuple[str, ...] = _csv_env("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
-    max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "50"))
+    max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", _DEFAULT_MAX_UPLOAD_MB))
     max_duration_s: int = int(os.getenv("MAX_DURATION_S", "90"))
     sample_fps: float = float(os.getenv("SAMPLE_FPS", "3"))
     raw_conf_floor: float = float(os.getenv("RAW_CONF_FLOOR", "0.10"))
     job_ttl_minutes: int = int(os.getenv("JOB_TTL_MINUTES", "60"))
-    data_dir: Path = Path(os.getenv("DATA_DIR", str(FIREWATCH_DIR / "data"))).expanduser()
+    data_dir: Path = Path(os.getenv("DATA_DIR", str(_DEFAULT_DATA_DIR))).expanduser()
     imgsz: int = int(os.getenv("IMGSZ", "640"))
+    sync_analysis: bool = os.getenv("SYNC_ANALYSIS", _DEFAULT_SYNC).strip().lower() in {"1", "true", "yes", "on"}
     ai_second_opinion_enabled: bool = os.getenv("AI_SECOND_OPINION_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
     gemini_api_key: str = field(default=(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY", "")), repr=False)
     gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
